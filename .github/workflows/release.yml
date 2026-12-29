@@ -1,0 +1,318 @@
+# Builds, checks and, only when asked, publishes Assumer's terminal and desktop apps.
+# Started by hand only: Actions -> Release -> Run workflow, on main. Without "publish" it is a rehearsal.
+#
+# This repository and its logs are PUBLIC, the source code is not. So every step that touches the source runs through
+# `quiet` (prepare/quiet.sh), which never prints code, and nothing but the finished apps is kept as an artifact.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, three numbers, above assumer-ai's latest on npm"
+        required: true
+        type: string
+      publish:
+        description: "Publish it (npm, GitHub release, download server). Off: rehearsal only"
+        type: boolean
+        default: false
+      signed:
+        description: "Sign the Windows app (needs the signing settings)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Version and branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production
+    outputs:
+      source: ${{ steps.prepare.outputs.commit }}
+    env:
+      ASSUMER_VERSION: ${{ inputs.version }}
+      RELEASE_PUBLISH: ${{ inputs.publish }}
+      RELEASE_SIGNED: ${{ inputs.signed }}
+      ASSUMER_WIN_PUBLISHER_NAME: ${{ vars.ASSUMER_WIN_PUBLISHER_NAME }}
+    steps:
+      - name: Only from main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Releases are built from main, not from $GITHUB_REF"
+            exit 1
+          fi
+      - id: prepare
+        uses: Bhagirath-10/Assumer-Deployed/prepare@main
+        with:
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: main
+          build-scripts: false
+      - name: May this version be released?
+        run: quiet --show bun run packages/assumer/script/release-job.ts check
+
+  test:
+    name: Check (${{ matrix.group }})
+    needs: check
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [types, packages, core, apps, engine-session, engine-cli, engine-rest]
+    env:
+      GROUP: ${{ matrix.group }}
+    steps:
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+        with:
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.check.outputs.source }}
+      - name: Name for the commits some tests make
+        run: |
+          git config --global user.name "Release tests"
+          git config --global user.email "tests@example.invalid"
+      - run: quiet script/test-group.sh "$GROUP"
+
+  cli:
+    name: Build the CLI (12 targets)
+    needs: [check, test]
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ASSUMER_VERSION: ${{ inputs.version }}
+      GH_REPO: 4BornGithub/assumer-releases
+    steps:
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+        with:
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.check.outputs.source }}
+      - name: Build, and try the Linux build outside the repository
+        working-directory: packages/assumer
+        env:
+          ASSUMER_RELEASE: "1"
+        run: quiet bun run script/build.ts --no-upload
+      - name: Checksums
+        run: quiet --show bun run packages/assumer/script/release-job.ts pack "$RUNNER_TEMP/release-cli"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-cli
+          path: ${{ runner.temp }}/release-cli
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
+  smoke:
+    name: Try the CLI (${{ matrix.package }})
+    needs: [check, cli]
+    environment: production
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, package: assumer-linux-x64, archive: assumer-linux-x64.tar.gz }
+          - { runner: windows-2025, package: assumer-windows-x64, archive: assumer-windows-x64.zip }
+          - { runner: macos-15, package: assumer-darwin-arm64, archive: assumer-darwin-arm64.zip }
+    env:
+      ASSUMER_VERSION: ${{ inputs.version }}
+      ARCHIVE: ${{ matrix.archive }}
+    steps:
+      - name: Long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+        with:
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.check.outputs.source }}
+          build-scripts: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-cli
+          path: release-cli
+      - run: quiet --show bun run packages/assumer/script/release-job.ts verify release-cli
+      - name: Unpack
+        run: |
+          mkdir smoke-bin
+          case "$ARCHIVE" in
+            *.zip) unzip -q "release-cli/$ARCHIVE" -d smoke-bin ;;
+            *) tar -xzf "release-cli/$ARCHIVE" -C smoke-bin ;;
+          esac
+      - name: Version
+        run: |
+          found="$(smoke-bin/assumer --version | tr -d '\r')"
+          echo "$found"
+          [ "$found" = "$ASSUMER_VERSION" ]
+      - name: Use it as a user does
+        run: quiet bun run packages/assumer/script/smoke-binary.ts smoke-bin
+
+  rehearse:
+    name: Rehearse the npm publish
+    needs: [check, cli]
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ASSUMER_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+        with:
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.check.outputs.source }}
+          build-scripts: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-cli
+          path: release-cli
+      - run: quiet --show bun run packages/assumer/script/release-job.ts verify release-cli
+      - run: quiet bun run packages/assumer/script/unpack-release.ts release-cli
+      - run: quiet --show bun run packages/assumer/script/publish.ts --dry-run
+
+  desktop:
+    name: Build the Windows app
+    needs: [check, test]
+    environment: production
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      ASSUMER_VERSION: ${{ inputs.version }}
+      ASSUMER_CHANNEL: prod
+      GH_REPO: 4BornGithub/assumer-releases
+    steps:
+      # LF like the repository: files built into the app (the install script it runs in WSL) must not get CRLF.
+      - name: Long paths and line endings
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+        with:
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.check.outputs.source }}
+      - name: Build
+        working-directory: packages/desktop
+        run: quiet bun run build
+      - name: Prepare signing
+        if: inputs.signed
+        shell: pwsh
+        env:
+          AZURE_ENDPOINT: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          CERT_BASE64: ${{ secrets.ASSUMER_WIN_CERT_BASE64 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:AZURE_ENDPOINT) {
+            az login --service-principal --username "$env:AZURE_CLIENT_ID" --password "$env:AZURE_CLIENT_SECRET" --tenant "$env:AZURE_TENANT_ID" --output none
+            if ($LASTEXITCODE -ne 0) { throw "az login failed" }
+          } elseif ($env:CERT_BASE64) {
+            $file = Join-Path $env:RUNNER_TEMP "signing.pfx"
+            [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:CERT_BASE64))
+            "ASSUMER_WIN_CERT_FILE=$file" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            throw "signed is ticked, but neither AZURE_TRUSTED_SIGNING_ENDPOINT nor ASSUMER_WIN_CERT_BASE64 is set"
+          }
+      # Unsigned, all of these are empty: the two settings of the signature check go together or not at all.
+      - name: Package and check the fuses
+        working-directory: packages/desktop
+        env:
+          ASSUMER_WIN_SIGN: ${{ inputs.signed && 'required' || '' }}
+          ASSUMER_WIN_PUBLISHER_NAME: ${{ inputs.signed && vars.ASSUMER_WIN_PUBLISHER_NAME || '' }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ inputs.signed && vars.AZURE_TRUSTED_SIGNING_ENDPOINT || '' }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ inputs.signed && vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME || '' }}
+          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: ${{ inputs.signed && vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE || '' }}
+          ASSUMER_WIN_CERT_PASSWORD: ${{ inputs.signed && secrets.ASSUMER_WIN_CERT_PASSWORD || '' }}
+        run: quiet bun run package:win
+      - name: Remove the signing files
+        if: always() && inputs.signed
+        shell: pwsh
+        run: |
+          Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP "signing.pfx")
+          az logout 2>$null
+          exit 0
+      - name: The app's own CLI
+        run: |
+          found="$(packages/desktop/dist/win-unpacked/resources/cli/assumer.exe --version | tr -d '\r')"
+          echo "$found"
+          [ "$found" = "$ASSUMER_VERSION" ]
+      - name: Check app-update.yml, latest.yml and the installer
+        env:
+          ASSUMER_WIN_PUBLISHER_NAME: ${{ inputs.signed && vars.ASSUMER_WIN_PUBLISHER_NAME || '' }}
+        run: quiet --show bun run packages/assumer/script/release-job.ts desktop packages/desktop/dist release-desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-desktop
+          path: release-desktop
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
+  # A stopped publish is finished with "Re-run failed jobs" of the same run: it uses the same files and does only what
+  # is still missing.
+  publish:
+    name: Publish
+    needs: [check, test, cli, smoke, rehearse, desktop]
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: production
+    env:
+      ASSUMER_VERSION: ${{ inputs.version }}
+      RELEASE_SIGNED: ${{ inputs.signed }}
+      GH_REPO: 4BornGithub/assumer-releases
+    steps:
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+        with:
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.check.outputs.source }}
+          build-scripts: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-cli
+          path: release-cli
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-desktop
+          path: release-desktop
+      - name: Are both tokens there?
+        env:
+          HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+          HAS_RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
+        run: |
+          if [ "$HAS_NPM_TOKEN" != true ] || [ "$HAS_RELEASES_TOKEN" != true ]; then
+            echo "::error::Set the secrets NPM_TOKEN ($HAS_NPM_TOKEN) and RELEASES_TOKEN ($HAS_RELEASES_TOKEN); nothing was published"
+            exit 1
+          fi
+      - name: Unpack the binaries for npm
+        run: quiet bun run packages/assumer/script/unpack-release.ts release-cli
+      - name: Draft release with all 15 files
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: quiet --show bun run packages/assumer/script/release-job.ts draft release-cli release-desktop
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/release-npmrc
+        run: |
+          # npm fills in the variable itself, so the token is never written to a file.
+          # shellcheck disable=SC2016
+          echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' >"$NPM_CONFIG_USERCONFIG"
+          quiet --show bun run packages/assumer/script/publish.ts
+      - name: Publish the release and mark it latest
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: quiet --show bun run packages/assumer/script/release-job.ts finish
+      - name: What everybody sees
+        run: quiet --show bun run packages/assumer/script/release-job.ts live

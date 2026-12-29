@@ -1,0 +1,57 @@
+name: Prepare
+description: Fetches the private source at one commit and installs its tools, without printing any of it
+inputs:
+  token:
+    description: Read-only token for 4BornGithub/Assumer
+    required: true
+  ref:
+    description: Branch or commit of the source
+    required: true
+  build-scripts:
+    description: Run the packages' own install scripts
+    default: "true"
+outputs:
+  commit:
+    description: The commit that was fetched
+    value: ${{ steps.commit.outputs.commit }}
+runs:
+  using: composite
+  steps:
+    - name: Is the source token there?
+      shell: bash
+      env:
+        HAS_TOKEN: ${{ inputs.token != '' }}
+      run: |
+        if [ "$HAS_TOKEN" != true ]; then
+          echo "::error::Set the secret SOURCE_TOKEN in the environment production"
+          exit 1
+        fi
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: 4BornGithub/Assumer
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        persist-credentials: false
+        show-progress: false
+    - id: commit
+      shell: bash
+      run: echo "commit=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+        package-manager-cache: false
+    - shell: bash
+      env:
+        ACTION: ${{ github.action_path }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/quiet-bin"
+        cp "$ACTION/quiet.sh" "$RUNNER_TEMP/quiet-bin/quiet"
+        chmod +x "$RUNNER_TEMP/quiet-bin/quiet"
+        echo "$RUNNER_TEMP/quiet-bin" >>"$GITHUB_PATH"
+        script/setup-bun.sh
+    - shell: bash
+      env:
+        SCRIPTS: ${{ inputs.build-scripts }}
+      run: |
+        if [ "$SCRIPTS" = true ]; then quiet bun install --frozen-lockfile
+        else quiet bun install --frozen-lockfile --ignore-scripts; fi
