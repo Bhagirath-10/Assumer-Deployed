@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# quiet <command...>: runs it and prints only what may be public: totals, names of failed tests, and after a failure the
-# last lines without source code (test runners and compilers print the code around an error).
+# quiet <command...>: runs it and prints only what may be public: totals, names of failed tests, and after a failure
+# the lines that name the error. Test runners, compilers and bundlers print source code around it, so nothing else is shown.
 # quiet --show <command...>: also prints what a finished command said, for the release scripts' own short messages.
 set -uo pipefail
 show=no
@@ -15,7 +15,8 @@ if [ "$code" -ne 0 ]; then
   clean | grep -aE '^\(fail\)' | cut -c1-200 | head -50 || true
   case "$*" in
     *test-group.sh*) ;;
-    *) clean | grep -avE '^ *[0-9]+ \||^ *\^|^ *at |^[-+] |^ *(import|export|const|let|return|function|if|await) ' | tail -30 | cut -c1-240 || true ;;
+    # Only the line that names the error: everything else in a build's output can hold source code.
+    *) clean | grep -aE '^ *(error|Error|TypeError|fatal|npm error|npm ERR!|⨯|✘|×)[: ]' | grep -avE '[{};`]|=>' | cut -c1-200 | sort -u | head -10 || true ;;
   esac
   echo "::error::A step failed with exit code $code. The full output is not shown, because this log is public."
   exit "$code"
