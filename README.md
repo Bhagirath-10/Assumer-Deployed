@@ -28,3 +28,9 @@ both boxes empty. It checks, builds and tries everything and publishes nothing.
 asks the download server and npm for it as a user's computer would.
 
 **When it stops:** open that run and choose *Re-run failed jobs*. It keeps the same files and does only what is missing.
+
+## Changing `prepare`
+
+The workflow uses `prepare` at one fixed commit, so that nothing else can take its place. After a change there, put the
+full id of the new commit in every `uses: Bhagirath-10/Assumer-Deployed/prepare@…` line. Merge without squashing: the
+commit has to stay in the history.

@@ -53,7 +53,7 @@ jobs:
             exit 1
           fi
       - id: prepare
-        uses: Bhagirath-10/Assumer-Deployed/prepare@main
+        uses: Bhagirath-10/Assumer-Deployed/prepare@960aae557572bb3cabd5795b41723d1c9e609a03 # prepare, see README
         with:
           token: ${{ secrets.SOURCE_TOKEN }}
           ref: main
@@ -74,7 +74,7 @@ jobs:
     env:
       GROUP: ${{ matrix.group }}
     steps:
-      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@960aae557572bb3cabd5795b41723d1c9e609a03 # prepare, see README
         with:
           token: ${{ secrets.SOURCE_TOKEN }}
           ref: ${{ needs.check.outputs.source }}
@@ -94,7 +94,7 @@ jobs:
       ASSUMER_VERSION: ${{ inputs.version }}
       GH_REPO: 4BornGithub/assumer-releases
     steps:
-      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@960aae557572bb3cabd5795b41723d1c9e609a03 # prepare, see README
         with:
           token: ${{ secrets.SOURCE_TOKEN }}
           ref: ${{ needs.check.outputs.source }}
@@ -133,7 +133,7 @@ jobs:
       - name: Long paths
         if: runner.os == 'Windows'
         run: git config --global core.longpaths true
-      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@960aae557572bb3cabd5795b41723d1c9e609a03 # prepare, see README
         with:
           token: ${{ secrets.SOURCE_TOKEN }}
           ref: ${{ needs.check.outputs.source }}
@@ -167,7 +167,7 @@ jobs:
     env:
       ASSUMER_VERSION: ${{ inputs.version }}
     steps:
-      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@960aae557572bb3cabd5795b41723d1c9e609a03 # prepare, see README
         with:
           token: ${{ secrets.SOURCE_TOKEN }}
           ref: ${{ needs.check.outputs.source }}
@@ -196,7 +196,7 @@ jobs:
         run: |
           git config --global core.longpaths true
           git config --global core.autocrlf false
-      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@960aae557572bb3cabd5795b41723d1c9e609a03 # prepare, see README
         with:
           token: ${{ secrets.SOURCE_TOKEN }}
           ref: ${{ needs.check.outputs.source }}
@@ -273,7 +273,7 @@ jobs:
       RELEASE_SIGNED: ${{ inputs.signed }}
       GH_REPO: 4BornGithub/assumer-releases
     steps:
-      - uses: Bhagirath-10/Assumer-Deployed/prepare@main
+      - uses: Bhagirath-10/Assumer-Deployed/prepare@960aae557572bb3cabd5795b41723d1c9e609a03 # prepare, see README
         with:
           token: ${{ secrets.SOURCE_TOKEN }}
           ref: ${{ needs.check.outputs.source }}
